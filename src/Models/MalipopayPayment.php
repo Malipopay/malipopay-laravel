@@ -1,0 +1,68 @@
+<?php
+
+namespace Malipopay\Laravel\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+/**
+ * @property int $id
+ * @property string $reference
+ * @property string $type         COLLECTION | DISBURSEMENT | LINK | VERIFY
+ * @property int $amount
+ * @property string $currency
+ * @property string|null $phone_number
+ * @property string|null $description
+ * @property string $status       PENDING | COMPLETED | FAILED | REVERSED | CANCELLED
+ * @property string|null $link
+ * @property array|null $request
+ * @property array|null $response
+ * @property \Illuminate\Support\Carbon $created_at
+ * @property \Illuminate\Support\Carbon $updated_at
+ */
+class MalipopayPayment extends Model
+{
+    protected $table = 'malipopay_payments';
+
+    protected $guarded = [];
+
+    protected $casts = [
+        'amount' => 'integer',
+        'request' => 'array',
+        'response' => 'array',
+    ];
+
+    public const TYPE_COLLECTION = 'COLLECTION';
+    public const TYPE_DISBURSEMENT = 'DISBURSEMENT';
+    public const TYPE_LINK = 'LINK';
+
+    public const STATUS_PENDING = 'PENDING';
+    public const STATUS_COMPLETED = 'COMPLETED';
+    public const STATUS_FAILED = 'FAILED';
+    public const STATUS_REVERSED = 'REVERSED';
+    public const STATUS_CANCELLED = 'CANCELLED';
+
+    public function isPending(): bool
+    {
+        return $this->status === self::STATUS_PENDING;
+    }
+
+    public function isCompleted(): bool
+    {
+        return $this->status === self::STATUS_COMPLETED;
+    }
+
+    public function isFailed(): bool
+    {
+        return in_array($this->status, [self::STATUS_FAILED, self::STATUS_REVERSED, self::STATUS_CANCELLED], true);
+    }
+
+    public function scopePending($query)
+    {
+        return $query->where('status', self::STATUS_PENDING);
+    }
+
+    public function scopeCompleted($query)
+    {
+        return $query->where('status', self::STATUS_COMPLETED);
+    }
+}

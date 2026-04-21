@@ -1,0 +1,63 @@
+{
+    "name": "malipopay/laravel",
+    "description": "Official Laravel package for Malipopay - Service Provider, Facade, Blade directives, Eloquent model, and webhook handling for mobile money, bank, card, and USSD payments in Tanzania",
+    "keywords": [
+        "malipopay",
+        "laravel",
+        "payment",
+        "mobile-money",
+        "mpesa",
+        "tanzania",
+        "payment-gateway",
+        "fintech"
+    ],
+    "homepage": "https://developers.malipopay.co.tz",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Lockwood Technology Ltd",
+            "email": "tech@malipopay.co.tz",
+            "homepage": "https://malipopay.co.tz"
+        }
+    ],
+    "require": {
+        "php": "^8.1",
+        "malipopay/malipopay-php": "^1.1",
+        "illuminate/support": "^10.0|^11.0|^12.0",
+        "illuminate/database": "^10.0|^11.0|^12.0",
+        "illuminate/http": "^10.0|^11.0|^12.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^8.0|^9.0|^10.0",
+        "phpunit/phpunit": "^10.0|^11.0",
+        "mockery/mockery": "^1.6"
+    },
+    "autoload": {
+        "psr-4": {
+            "Malipopay\\Laravel\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Malipopay\\Laravel\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Malipopay\\Laravel\\MalipopayServiceProvider"
+            ],
+            "aliases": {
+                "Malipopay": "Malipopay\\Laravel\\Facades\\Malipopay"
+            }
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/phpunit"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
