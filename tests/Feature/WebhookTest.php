@@ -102,6 +102,36 @@ class WebhookTest extends TestCase
         Event::assertDispatchedTimes(PaymentCompleted::class, 1);
     }
 
+    public static function amounts(): array
+    {
+        return [
+            'the whole amount' => [45000, true],
+            'more than asked' => [50000, true],
+            'less than asked' => [44999, false],
+            'no amount' => [null, false],
+        ];
+    }
+
+    /** The status alone is not enough: the money has to cover what this shop asked for. */
+    #[DataProvider('amounts')]
+    public function test_a_payment_is_completed_only_when_the_money_covers_what_was_asked(?int $received, bool $completed): void
+    {
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'PENDING', 'request' => ['amount' => 45000],
+        ]);
+        Event::fake([PaymentCompleted::class, WebhookReceived::class]);
+
+        $this->deliver(self::message('payment.confirmed', ['amount' => $received]))->assertOk();
+
+        Event::assertDispatchedTimes(PaymentCompleted::class, $completed ? 1 : 0);
+        Event::assertDispatchedTimes(WebhookReceived::class, 1);
+        $this->assertSame(45000, MalipopayPayment::sole()->amount);
+
+        // The rest arrives.
+        $this->deliver(self::message('payment.confirmed', ['amount' => 45000, 'transactionId' => 'the-rest']))->assertOk();
+        Event::assertDispatched(PaymentCompleted::class);
+    }
+
     public function test_the_same_message_twice_fires_once(): void
     {
         Event::fake([PaymentCompleted::class]);

@@ -60,15 +60,11 @@ try {
 }
 ```
 
-### Disburse funds
+### Payouts
 
-```php
-Malipopay::disburse([
-    'description' => 'Salary payment',
-    'amount' => 50000,
-    'phoneNumber' => '255712345678',
-]);
-```
+`Malipopay::disburse()` needs a dashboard sign-in and is not open to API keys yet. It throws an exception that says so, and no money is sent. Make payouts in the [dashboard](https://pay.malipopay.co.tz) for now. Their webhooks do arrive, so `DisbursementCompleted` works.
+
+The PHP SDK has more calls like this. They are listed in [its README](https://github.com/Malipopay/malipopay-php#calls-that-need-a-dashboard-sign-in).
 
 ### Verify a payment
 
@@ -124,24 +120,29 @@ class FulfillOrder
 {
     public function handle(PaymentCompleted $event): void
     {
-        $payment = $event->payment; // MalipopayPayment model
-        // update your order, send confirmation email, etc.
+        $message = $event->webhookPayload;
+        $order = Order::firstWhere('number', $message['customerReference']); // the reference you sent
+        if (! $order || $message['amount'] < $order->total) {
+            return; // not one of your orders, or not the whole amount
+        }
+
+        $order->markPaid($event->payment->reference); // yours: once per order
     }
 }
 ```
 
-`PaymentCompleted` also brings your own reference, when you sent one: `$event->webhookPayload['customerReference']`.
+**Always compare the amount with your own order.** The package already holds the event back when the money is less than the amount you asked for. It can only do that for a payment your shop made through this package, and only your order knows the right price.
 
 ### Available events
 
 | Event | Fired when | Malipopay's message |
 |-------|-----------|------|
-| `PaymentCompleted` | The whole amount arrived | `payment.confirmed`, status `SUCCESSFUL` or `PAID` |
+| `PaymentCompleted` | The whole amount you asked for arrived | `payment.confirmed`, status `SUCCESSFUL` or `PAID` |
 | `PaymentFailed` | A collection failed or was refunded, or a payout failed. `$event->payment->type` says which | `payment.failed`, `payment.refunded`, `payout.failed` |
 | `DisbursementCompleted` | A payout arrived | `payout.confirmed` |
 | `WebhookReceived` | Every verified message, also one this version does not know | all |
 
-When only part of the amount has arrived, the status is `PARTIAL`. `PaymentCompleted` does not fire then. Listen to `WebhookReceived` if you accept payment in parts:
+When only part of the amount has arrived, `payment.confirmed` comes with the status `PARTIAL`. `PaymentCompleted` does not fire then. Listen to `WebhookReceived` if you accept payment in parts:
 
 ```php
 public function handle(WebhookReceived $event): void
@@ -159,6 +160,10 @@ The message itself is described in the [PHP SDK's webhook guide](https://github.
 Malipopay waits 30 seconds for a `2xx` answer. Without one, it sends the same message again, up to 5 times in all: after 1 minute, 5 minutes, 15 minutes and 1 hour. If one of your listeners throws an error, the package answers `500`, so the message comes again and your listeners run again. Put slow work in a queue.
 
 A message that was handled is not handled twice. The package knows this from the stored messages, so keep `MALIPOPAY_STORE_WEBHOOKS` on.
+
+### When you change the webhook secret
+
+The old and the new secret can work side by side for a time. Every message then carries two signatures: `X-Malipopay-Signature`, made with the old secret, and `X-Malipopay-Signature-New`, made with the new one. This package checks the first. So keep the old secret in `.env` until that time ends, then put the new one in. A message refused in between comes again, as described above.
 
 ## Eloquent Model
 

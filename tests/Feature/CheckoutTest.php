@@ -4,8 +4,13 @@ namespace Malipopay\Laravel\Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Blade;
+use Malipopay\Exceptions\AuthenticationException;
+use Malipopay\Exceptions\MalipopayException;
+use Malipopay\Exceptions\PermissionException;
+use Malipopay\Laravel\Facades\Malipopay;
 use Malipopay\Laravel\Models\MalipopayPayment;
 use Malipopay\Laravel\Tests\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * The checkout button. Every request that reaches Malipopay puts a payment
@@ -204,5 +209,27 @@ class CheckoutTest extends TestCase
         $payment = MalipopayPayment::sole();
         $this->assertSame('https://example.test/abc', $payment->link);
         $this->assertTrue($payment->isPending());
+    }
+
+    /** An API key cannot send money out yet. The answer says so, instead of "Unauthorized". */
+    #[DataProvider('refusals')]
+    public function test_a_payout_that_is_refused_says_why(int $status, string $exception): void
+    {
+        $this->malipopayAnswers($status);
+        try {
+            Malipopay::disburse(['description' => 'Salary', 'amount' => 50000, 'phoneNumber' => '255700000001']);
+            $this->fail('the payout was not refused');
+        } catch (MalipopayException $e) {
+            $this->assertInstanceOf($exception, $e);
+            $this->assertSame($status, $e->getStatusCode());
+            $this->assertStringContainsString('not open to API keys yet', $e->getMessage());
+        }
+        $this->assertSame(0, MalipopayPayment::count());
+        $this->assertCount(1, $this->seen());
+    }
+
+    public static function refusals(): array
+    {
+        return [[401, AuthenticationException::class], [403, PermissionException::class]];
     }
 }

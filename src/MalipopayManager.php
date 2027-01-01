@@ -2,6 +2,8 @@
 
 namespace Malipopay\Laravel;
 
+use Malipopay\Exceptions\AuthenticationException;
+use Malipopay\Exceptions\PermissionException;
 use Malipopay\Malipopay as MalipopayClient;
 use Malipopay\Laravel\Models\MalipopayPayment;
 
@@ -35,11 +37,20 @@ class MalipopayManager
     }
 
     /**
-     * Disburse funds and persist the record.
+     * Send money out and persist the record.
+     *
+     * Needs a dashboard sign-in, not open to API keys yet. This package signs in
+     * with an API key, so Malipopay refuses the call and no money is sent.
+     *
+     * @throws AuthenticationException|PermissionException
      */
     public function disburse(array $params): MalipopayPayment
     {
-        $response = $this->client->payments->disburse($params);
+        try {
+            $response = $this->client->payments->disburse($params);
+        } catch (AuthenticationException|PermissionException $e) {
+            throw new ($e::class)('Malipopay refused this payout, and no money was sent. Payouts need a dashboard sign-in and are not open to API keys yet. Make it at https://pay.malipopay.co.tz. The answer was: '.$e->getMessage());
+        }
 
         return $this->persistPayment($response, 'DISBURSEMENT', $params);
     }

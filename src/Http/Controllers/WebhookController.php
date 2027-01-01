@@ -130,10 +130,28 @@ class WebhookController extends Controller
 
         match (true) {
             $type === 'payout.confirmed' => event(new DisbursementCompleted($payment, $payload)),
-            // Not when the status is PARTIAL: part of the money is not a paid order.
-            $type === 'payment.confirmed' && $payment->isCompleted() => event(new PaymentCompleted($payment, $payload)),
+            $type === 'payment.confirmed' && $this->paidInFull($payment, $payload) => event(new PaymentCompleted($payment, $payload)),
             in_array($type, ['payment.failed', 'payment.refunded', 'payout.failed'], true) => event(new PaymentFailed($payment, $payload)),
             default => null,
         };
+    }
+
+    /**
+     * Malipopay also sends payment.confirmed when only part of the money has
+     * arrived. So the status has to say paid, and the money has to cover what
+     * this shop asked for. A payment that was not made here has no such amount:
+     * its listener compares with the order.
+     */
+    protected function paidInFull(MalipopayPayment $payment, array $payload): bool
+    {
+        $asked = $payment->request['amount'] ?? null;
+        $received = $payload['amount'] ?? 0;
+        if ($payment->isCompleted() && $asked !== null && $received < $asked) {
+            Log::warning('Malipopay payment is less than was asked', ['reference' => $payment->reference, 'asked' => $asked, 'received' => $received]);
+
+            return false;
+        }
+
+        return $payment->isCompleted();
     }
 }
