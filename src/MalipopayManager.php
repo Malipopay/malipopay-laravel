@@ -81,7 +81,8 @@ class MalipopayManager
         if ($payment) {
             $payment->update([
                 'status' => $data['status'] ?? $payment->status,
-                'response' => $data,
+                // With the time of the last webhook message, which tells an old one from a new one.
+                'response' => $data + array_intersect_key($payment->response ?? [], ['timestamp' => 1]),
             ]);
             return $payment;
         }

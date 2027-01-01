@@ -50,10 +50,13 @@ class CheckoutController extends Controller
         return $this->answer($made);
     }
 
-    /** A 4xx: nothing was made. After a 5xx or no answer at all, the payment may exist. */
+    /**
+     * Only these say that nothing was made. After every other answer, or none,
+     * the payment may exist: a 409 can mean just that.
+     */
     private function wasRefused(MalipopayException $e): bool
     {
-        return $e->getStatusCode() >= 400 && $e->getStatusCode() < 500;
+        return in_array($e->getStatusCode(), [400, 401, 403, 404, 422, 429], true);
     }
 
     private function answer(array $made): JsonResponse

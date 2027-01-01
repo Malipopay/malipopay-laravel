@@ -44,9 +44,13 @@ class MalipopayPayment extends Model
     /** The money arrived. COMPLETED is what version 1.0 wrote. */
     public const COMPLETED_STATUSES = ['SUCCESSFUL', 'PAID', self::STATUS_COMPLETED];
 
+    /** The money went back. */
+    public const RETURNED_STATUSES = ['REFUNDED', 'REFUND', self::STATUS_REVERSED];
+
     /** Closed without payment, or the money went back. */
     public const FAILED_STATUSES = [
-        self::STATUS_FAILED, 'REJECTED', 'CUSTOMER_REJECTED', self::STATUS_CANCELLED, 'EXPIRED', 'REFUNDED', self::STATUS_REVERSED,
+        self::STATUS_FAILED, 'REJECTED', 'CUSTOMER_REJECTED', 'USER_REJECTED', self::STATUS_CANCELLED, 'EXPIRED',
+        ...self::RETURNED_STATUSES,
     ];
 
     /** Still open, and so is every status this version does not know. */

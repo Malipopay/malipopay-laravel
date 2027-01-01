@@ -16,7 +16,7 @@ class Directives
     public static function checkoutButton(array $params = []): string
     {
         $order = htmlspecialchars(Order::seal($params), ENT_QUOTES, 'UTF-8');
-        $label = htmlspecialchars($params['label'] ?? 'Pay '.(int) $params['amount'].' '.($params['currency'] ?? 'TZS'), ENT_QUOTES, 'UTF-8');
+        $label = htmlspecialchars($params['label'] ?? 'Pay '.Order::amount($params).' TZS', ENT_QUOTES, 'UTF-8');
         $endpoint = htmlspecialchars(route('malipopay.checkout'), ENT_QUOTES, 'UTF-8');
 
         return <<<HTML

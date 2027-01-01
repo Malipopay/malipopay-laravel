@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Blade;
 use Malipopay\Exceptions\AuthenticationException;
 use Malipopay\Exceptions\MalipopayException;
 use Malipopay\Exceptions\PermissionException;
+use Malipopay\Laravel\Blade\Directives;
 use Malipopay\Laravel\Facades\Malipopay;
 use Malipopay\Laravel\Models\MalipopayPayment;
 use Malipopay\Laravel\Tests\TestCase;
@@ -152,10 +153,28 @@ class CheckoutTest extends TestCase
         $this->assertCount(1, $this->seen());
     }
 
-    public function test_after_a_clear_refusal_the_customer_can_try_again(): void
+    /** 408: it may still have arrived. 409: it can mean that the payment exists. */
+    #[DataProvider('unclearAnswers')]
+    public function test_a_4xx_that_does_not_say_no_is_not_sent_again(int $status): void
     {
         $order = $this->order($this->button());
-        $this->malipopayAnswers(400);
+        $this->malipopayAnswers($status);
+        $this->postJson('/malipopay/checkout', ['order' => $order])->assertStatus(202);
+        $this->malipopayAnswers(200);
+        $this->postJson('/malipopay/checkout', ['order' => $order])->assertStatus(202);
+        $this->assertCount(1, $this->seen());
+    }
+
+    public static function unclearAnswers(): array
+    {
+        return [[402], [408], [409], [425], [499]];
+    }
+
+    #[DataProvider('clearRefusals')]
+    public function test_after_a_clear_refusal_the_customer_can_try_again(int $status): void
+    {
+        $order = $this->order($this->button());
+        $this->malipopayAnswers($status);
         $this->postJson('/malipopay/checkout', ['order' => $order])->assertStatus(502);
         $this->malipopayAnswers(200);
         $this->postJson('/malipopay/checkout', ['order' => $order])->assertOk();
@@ -189,10 +208,52 @@ class CheckoutTest extends TestCase
         $this->assertStringEndsWith('/malipopay/checkout', $sent[0]['url']);
     }
 
-    public function test_an_order_without_an_amount_is_a_mistake_in_the_page(): void
+    public static function clearRefusals(): array
     {
+        return [[400], [401], [403], [404], [422], [429]];
+    }
+
+    /** A price that PHP would quietly cut: (int) "10,000" is 10. */
+    #[DataProvider('notAmounts')]
+    public function test_an_amount_that_is_not_a_whole_number_is_a_mistake_in_the_page(mixed $amount): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('amount');
-        $this->button(['amount' => 0]);
+        Directives::checkoutButton(['amount' => $amount, 'phone' => '255700000001']);
+    }
+
+    public static function notAmounts(): array
+    {
+        return array_map(fn ($amount) => [$amount], [
+            'with a comma' => '10,000', 'with a space' => '10 000', 'with cents' => '1500.75', 'with empty cents' => '1500.00',
+            'half a shilling' => 1500.5, 'a word' => 'free', 'a unit' => '1500 TZS', 'an exponent' => '1e3', 'hexadecimal' => '0x10',
+            'empty' => '', 'nothing' => null, 'true' => true, 'a list' => [1500], 'zero' => 0, 'zero as text' => '0',
+            'below zero' => -1500, 'below zero as text' => '-1500', 'endless' => INF, 'not a number' => NAN,
+            'too large' => '99999999999999999999', 'too large a float' => 1e20,
+        ]);
+    }
+
+    #[DataProvider('wholeAmounts')]
+    public function test_a_whole_amount_is_charged_as_it_is_written(mixed $amount): void
+    {
+        $html = Directives::checkoutButton(['amount' => $amount, 'phone' => '255700000001']);
+        $this->assertStringContainsString('Pay 1500 TZS', $html);
+        $this->postJson('/malipopay/checkout', ['order' => $this->order($html)])->assertOk();
+        $this->assertSame(1500, $this->seen()[0]['body']['amount']);
+    }
+
+    public static function wholeAmounts(): array
+    {
+        return [[1500], [1500.0], ['1500']];
+    }
+
+    /** A payment link is always in TZS. "Pay 10 USD" would charge 10 shillings. */
+    public function test_another_currency_is_a_mistake_in_the_page(): void
+    {
+        $this->assertStringContainsString('Pay 45000 TZS', $this->button(['currency' => 'TZS']));
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('TZS');
+        Directives::checkoutButton(['amount' => 10, 'currency' => 'USD']);
     }
 
     public function test_a_payment_waits_as_long_as_the_sdk_says(): void
@@ -209,6 +270,15 @@ class CheckoutTest extends TestCase
         $payment = MalipopayPayment::sole();
         $this->assertSame('https://example.test/abc', $payment->link);
         $this->assertTrue($payment->isPending());
+    }
+
+    /** Asking Malipopay must not make an old message look new. */
+    public function test_verify_keeps_the_time_of_the_last_message(): void
+    {
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'LINK', 'amount' => 45000, 'status' => 'SUCCESSFUL', 'response' => ['timestamp' => '20270101091530'],
+        ]);
+        $this->assertSame('20270101091530', Malipopay::verify('ML00001')->fresh()->response['timestamp']);
     }
 
     /** An API key cannot send money out yet. The answer says so, instead of "Unauthorized". */

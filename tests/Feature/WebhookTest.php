@@ -175,6 +175,112 @@ class WebhookTest extends TestCase
         $this->assertSame(0, MalipopayPayment::completed()->count());
     }
 
+    /**
+     * The first try got a 500, the refund arrived, and then the retry comes.
+     * Malipopay resends the same bytes, so the time inside is the old one.
+     */
+    public function test_a_late_confirmation_does_not_complete_a_refunded_payment(): void
+    {
+        $down = true;
+        $completed = 0;
+        Event::listen(PaymentCompleted::class, function () use (&$down, &$completed) {
+            if ($down) {
+                throw new \RuntimeException('the shop database is down');
+            }
+            $completed++;
+        });
+        $this->deliver(self::message('payment.confirmed'))->assertStatus(500);
+        $this->deliver(self::message('payment.refunded'))->assertOk();
+        $down = false;
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+
+        $this->assertSame(0, $completed);
+        $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
+
+        // The same second says nothing about the order, so the refund stays.
+        $this->deliver(self::message('payment.confirmed', ['timestamp' => '20270101093000', 'transactionId' => 'x']))->assertOk();
+        $this->assertSame(0, $completed);
+
+        // Money that arrives after the refund is a payment.
+        $this->deliver(self::message('payment.confirmed', ['timestamp' => '20270101094500', 'transactionId' => 'y']))->assertOk();
+        $this->assertSame(1, $completed);
+        $this->assertTrue(MalipopayPayment::sole()->isCompleted());
+    }
+
+    /** The shop learned of the refund from verify(), so no message told when it was. */
+    public function test_a_late_confirmation_does_not_complete_a_payment_that_verify_found_refunded(): void
+    {
+        MalipopayPayment::create(['reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'REFUNDED', 'response' => []]);
+        Event::fake([PaymentCompleted::class]);
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        Event::assertNotDispatched(PaymentCompleted::class);
+        $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
+    }
+
+    public function test_a_late_payout_message_does_not_undo_a_newer_one(): void
+    {
+        $this->deliver(self::message('payout.confirmed'))->assertOk();
+        Event::fake([PaymentFailed::class]);
+        $this->deliver(self::message('payout.failed', ['reference' => 'ML00003', 'timestamp' => '20270101095900']))->assertOk();
+        $this->deliver(self::message('payout.approved'))->assertOk();
+        $this->deliver(self::message('payout.approved', ['timestamp' => '20270101100030']))->assertOk();
+        Event::assertNotDispatched(PaymentFailed::class);
+        $this->assertSame('SUCCESSFUL', MalipopayPayment::sole()->status);
+    }
+
+    /** A first try that failed can be followed by one that paid. */
+    public function test_a_payout_that_was_paid_after_a_failure_is_told(): void
+    {
+        Event::fake([DisbursementCompleted::class]);
+        $this->deliver(self::message('payout.failed', ['reference' => 'ML00003', 'timestamp' => '20270101095900']))->assertOk();
+        $this->deliver(self::message('payout.confirmed'))->assertOk();
+        Event::assertDispatchedTimes(DisbursementCompleted::class, 1);
+    }
+
+    /** `amount` is the total so far, so two parts of 5,000 say 5,000 and then 10,000. */
+    public function test_two_equal_parts_are_two_messages(): void
+    {
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 10000, 'status' => 'PENDING', 'request' => ['amount' => 10000],
+        ]);
+        Event::fake([PaymentCompleted::class, WebhookReceived::class]);
+        $part = fn (int $total, string $status, string $receipt, string $time) => self::message('payment.confirmed', [
+            'amount' => $total, 'status' => $status, 'transactionId' => $receipt, 'timestamp' => $time,
+            'collections' => [['channel' => 'MOBILE', 'amount' => $total, 'provider' => 'Vodacom']],
+        ]);
+        $this->deliver($part(5000, 'PARTIAL', 'MP270101000011', '20270101091530'))->assertOk();
+        Event::assertNotDispatched(PaymentCompleted::class);
+        $this->deliver($part(10000, 'SUCCESSFUL', 'MP270101000012', '20270101091545'))->assertOk();
+        Event::assertDispatchedTimes(WebhookReceived::class, 2);
+        Event::assertDispatchedTimes(PaymentCompleted::class, 1);
+    }
+
+    /** The second copy arrives while the first is still being handled. */
+    public function test_two_copies_at_the_same_moment_fire_once(): void
+    {
+        $fired = 0;
+        $second = null;
+        Event::listen(PaymentCompleted::class, function () use (&$fired, &$second) {
+            if (++$fired === 1) {
+                $second = $this->deliver(self::message('payment.confirmed'));
+            }
+        });
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+
+        $this->assertSame(1, $fired);
+        // Not a 2xx: if the first copy dies half way, Malipopay still sends the message again.
+        $second->assertStatus(503);
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        $this->assertSame(1, $fired);
+    }
+
+    public function test_every_status_malipopay_sends_for_money_that_did_not_stay_is_closed(): void
+    {
+        foreach (['REFUND', 'USER_REJECTED'] as $status) {
+            $this->assertTrue((new MalipopayPayment(['status' => $status]))->isFailed(), $status);
+        }
+    }
+
     public function test_an_event_the_package_does_not_know_reaches_the_merchant(): void
     {
         Event::fake([WebhookReceived::class]);

@@ -5,6 +5,7 @@ namespace Malipopay\Laravel\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Malipopay\Laravel\Events\DisbursementCompleted;
 use Malipopay\Laravel\Events\PaymentCompleted;
@@ -16,6 +17,9 @@ use Malipopay\Malipopay as MalipopayClient;
 
 class WebhookController extends Controller
 {
+    /** In seconds. Malipopay stops waiting after 30 and sends the message again a minute later. */
+    private const LOCK_TIME = 120;
+
     public function __construct(protected MalipopayClient $client)
     {
     }
@@ -65,11 +69,20 @@ class WebhookController extends Controller
             return response()->json(['error' => 'Invalid signature'], 400);
         }
 
-        if ($stored && $this->handledBefore($stored)) {
-            return response()->json(['received' => true], 200);
+        // One message at a time for each payment, so two copies cannot both pass handledBefore().
+        $lock = Cache::lock('malipopay:webhook:'.($reference ?? sha1($rawBody)), self::LOCK_TIME);
+        if (! $lock->get()) {
+            $stored?->update(['error' => 'Another message about this payment was being handled']);
+
+            // Not a 2xx: if the other one fails, this one comes again.
+            return response()->json(['error' => 'Busy with this payment, please send it again'], 503);
         }
 
         try {
+            if ($stored && $this->handledBefore($stored)) {
+                return response()->json(['received' => true], 200);
+            }
+
             $this->dispatchEvent($eventType, $payload, $reference);
             $stored?->update(['processed' => true]);
         } catch (\Throwable $e) {
@@ -78,6 +91,8 @@ class WebhookController extends Controller
 
             // Not a 2xx, so Malipopay sends the message again later.
             return response()->json(['error' => 'Not handled, please send it again'], 500);
+        } finally {
+            $lock->release();
         }
 
         return response()->json(['received' => true], 200);
@@ -110,9 +125,7 @@ class WebhookController extends Controller
         $paymentModel = config('malipopay.models.payment', MalipopayPayment::class);
         $payment = $paymentModel::firstOrNew(['reference' => $reference]);
 
-        // An old failure or part payment can arrive late, after the customer has paid it all.
-        if ($payment->isCompleted() && in_array($type, ['payment.failed', 'payment.confirmed'], true)
-            && ! in_array($payload['status'] ?? null, MalipopayPayment::COMPLETED_STATUSES, true)) {
+        if ($this->isOutdated($payment, $type, $payload)) {
             return;
         }
 
@@ -134,6 +147,39 @@ class WebhookController extends Controller
             in_array($type, ['payment.failed', 'payment.refunded', 'payout.failed'], true) => event(new PaymentFailed($payment, $payload)),
             default => null,
         };
+    }
+
+    /**
+     * True when something newer is already known about the payment. A message
+     * that failed here can come again more than an hour later, with the time it
+     * was first made, and by then the payment may have been paid or refunded.
+     */
+    protected function isOutdated(MalipopayPayment $payment, string $type, array $payload): bool
+    {
+        $made = $this->madeAt($payload);
+        $known = $this->madeAt($payment->response ?? []);
+        if ($made && $known && $made < $known) {
+            return true;
+        }
+
+        // In the same second, or when a time is missing, the refund came last.
+        $isNewer = $made && $known && $made > $known;
+        if (! $isNewer && $type === 'payment.confirmed' && in_array($payment->status, MalipopayPayment::RETURNED_STATUSES, true)) {
+            return true;
+        }
+
+        // Only a refund, or a payout that fails later, undoes what was paid in full.
+        return $payment->isCompleted()
+            && in_array($type, ['payment.failed', 'payment.confirmed', 'payout.approved'], true)
+            && ! in_array($payload['status'] ?? null, MalipopayPayment::COMPLETED_STATUSES, true);
+    }
+
+    /** When Malipopay made the message, as yyyymmddHHMMss. Null when it does not say. */
+    private function madeAt(array $payload): ?string
+    {
+        $time = $payload['timestamp'] ?? null;
+
+        return is_string($time) && preg_match('/^\d{14}$/', $time) ? $time : null;
     }
 
     /**

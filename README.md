@@ -161,6 +161,10 @@ Malipopay waits 30 seconds for a `2xx` answer. Without one, it sends the same me
 
 A message that was handled is not handled twice. The package knows this from the stored messages, so keep `MALIPOPAY_STORE_WEBHOOKS` on.
 
+Two copies can arrive at the same moment. The package handles one message at a time for each payment and answers the other with `503`, so it comes again. This needs a cache that all your servers share and that has locks, such as `redis`, `database` or `memcached` (`CACHE_STORE`). The lock lasts 2 minutes, which is one more reason to put slow work in a queue.
+
+An old message can arrive late. The package compares the `timestamp` of the messages, and an older one does not change the payment: a late `payment.confirmed` does not complete a payment that was refunded after it. Only `WebhookReceived` still fires for it, so compare `$event->payload['timestamp']` yourself if you use that event to change an order.
+
 ### When you change the webhook secret
 
 The old and the new secret can work side by side for a time. Every message then carries two signatures: `X-Malipopay-Signature`, made with the old secret, and `X-Malipopay-Signature-New`, made with the new one. This package checks the first. So keep the old secret in `.env` until that time ends, then put the new one in. A message refused in between comes again, as described above.
@@ -199,6 +203,7 @@ if ($payment->isCompleted()) {
 A click sends the customer a payment prompt and opens the payment link. You write no route for it: the package has its own, `POST /malipopay/checkout`.
 
 - **The amount is fixed on your server, when the page is made.** Take it from your own order, as in `'amount' => $order->total`, never from `request()`. The page carries it encrypted with your `APP_KEY`, and a changed one is refused.
+- The amount has to be a whole number of shillings, such as `10000`, `10000.0` or `'10000'`. Anything else, such as `'10,000'` or `'1500.75'`, throws an error when the page is made. So does a `currency` other than TZS: a payment link is always in TZS.
 - One button makes one payment. Clicking again opens the same payment. Loading the page again makes a new button, so do not show it for an order that is already paid.
 - The page works for 24 hours. After that it has to be loaded again.
 - The click is not the payment. Fulfil the order on `PaymentCompleted`.
