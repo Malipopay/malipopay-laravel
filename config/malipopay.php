@@ -38,15 +38,20 @@ return [
     |--------------------------------------------------------------------------
     | Request Timeout
     |--------------------------------------------------------------------------
+    |
+    | In seconds, for every call. Leave it empty: a read then waits 30 seconds
+    | and a payment 65, because Malipopay itself gives up after 60.
+    |
     */
-    'timeout' => env('MALIPOPAY_TIMEOUT', 30),
+    'timeout' => env('MALIPOPAY_TIMEOUT'),
 
     /*
     |--------------------------------------------------------------------------
     | Automatic Retries
     |--------------------------------------------------------------------------
     |
-    | Number of retries on 429 and 5xx responses. Uses exponential backoff.
+    | How often a read (a list, a search, a status check) is repeated after an
+    | error. A payment is always sent once, whatever you set here.
     |
     */
     'retries' => env('MALIPOPAY_RETRIES', 2),

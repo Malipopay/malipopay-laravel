@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static \Malipopay\Laravel\Models\MalipopayPayment collect(array $params)
- * @method static \Malipopay\Laravel\Models\MalipopayPayment disburse(array $params)
+ * @method static \Malipopay\Laravel\Models\MalipopayPayment disburse(array $params) Not open to API keys yet
  * @method static \Malipopay\Laravel\Models\MalipopayPayment createPaymentLink(array $params)
  * @method static \Malipopay\Laravel\Models\MalipopayPayment verify(string $reference)
  * @method static \Malipopay\Malipopay client()

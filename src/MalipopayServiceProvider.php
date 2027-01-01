@@ -7,6 +7,7 @@ use Illuminate\Support\ServiceProvider;
 use Malipopay\Malipopay as MalipopayClient;
 use Malipopay\Laravel\Console\Commands\InstallCommand;
 use Malipopay\Laravel\Console\Commands\TestPaymentCommand;
+use Malipopay\Laravel\Http\Controllers\CheckoutController;
 use Malipopay\Laravel\Http\Controllers\WebhookController;
 
 class MalipopayServiceProvider extends ServiceProvider
@@ -21,7 +22,7 @@ class MalipopayServiceProvider extends ServiceProvider
             return new MalipopayClient($config['api_key'], [
                 'environment' => $config['environment'],
                 'base_url' => $config['base_url'],
-                'timeout' => (int) $config['timeout'],
+                'timeout' => isset($config['timeout']) ? (int) $config['timeout'] : null,
                 'retries' => (int) $config['retries'],
                 'webhook_secret' => $config['webhook']['secret'] ?? null,
             ]);
@@ -66,6 +67,10 @@ class MalipopayServiceProvider extends ServiceProvider
         Route::middleware(config('malipopay.routes.middleware', ['api']))
             ->post(config('malipopay.webhook.path', 'webhooks/malipopay'), [WebhookController::class, 'handle'])
             ->name('malipopay.webhook');
+
+        Route::middleware([...config('malipopay.routes.middleware', ['api']), 'throttle:60,1'])
+            ->post('malipopay/checkout', CheckoutController::class)
+            ->name('malipopay.checkout');
     }
 
     protected function registerBladeDirectives(): void

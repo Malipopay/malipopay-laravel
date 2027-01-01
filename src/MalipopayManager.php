@@ -2,6 +2,8 @@
 
 namespace Malipopay\Laravel;
 
+use Malipopay\Exceptions\AuthenticationException;
+use Malipopay\Exceptions\PermissionException;
 use Malipopay\Malipopay as MalipopayClient;
 use Malipopay\Laravel\Models\MalipopayPayment;
 
@@ -35,11 +37,20 @@ class MalipopayManager
     }
 
     /**
-     * Disburse funds and persist the record.
+     * Send money out and persist the record.
+     *
+     * Needs a dashboard sign-in, not open to API keys yet. This package signs in
+     * with an API key, so Malipopay refuses the call and no money is sent.
+     *
+     * @throws AuthenticationException|PermissionException
      */
     public function disburse(array $params): MalipopayPayment
     {
-        $response = $this->client->payments->disburse($params);
+        try {
+            $response = $this->client->payments->disburse($params);
+        } catch (AuthenticationException|PermissionException $e) {
+            throw new ($e::class)('Malipopay refused this payout, and no money was sent. Payouts need a dashboard sign-in and are not open to API keys yet. Make it at https://app.malipopay.co.tz. The answer was: '.$e->getMessage());
+        }
 
         return $this->persistPayment($response, 'DISBURSEMENT', $params);
     }
@@ -69,8 +80,10 @@ class MalipopayManager
 
         if ($payment) {
             $payment->update([
-                'status' => $data['status'] ?? $payment->status,
-                'response' => $data,
+                // Malipopay's status stays "paid" after a refund.
+                'status' => $payment->isReturned() ? $payment->status : $data['status'] ?? $payment->status,
+                // With the refund, and the time of the last webhook message, which tells an old one from a new one.
+                'response' => $data + array_intersect_key($payment->response ?? [], ['timestamp' => 1, 'refund' => 1]),
             ]);
             return $payment;
         }
