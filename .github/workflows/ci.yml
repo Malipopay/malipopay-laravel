@@ -37,5 +37,9 @@ jobs:
 
       - run: composer require "laravel/framework:${{ matrix.laravel }}" --no-update
       - run: composer update --prefer-dist --no-interaction
+        env:
+          # Composer refuses Laravel 10 and 11, which have known weaknesses and get no more fixes.
+          # The package still supports them, so they are still tested.
+          COMPOSER_NO_SECURITY_BLOCKING: ${{ matrix.laravel != '12.*' && '1' || '0' }}
 
       - run: vendor/bin/phpunit
