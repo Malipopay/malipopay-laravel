@@ -217,6 +217,101 @@ class WebhookTest extends TestCase
         $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
     }
 
+    private static function refund(int $amount, string $time = '20270101093000'): string
+    {
+        return self::message('payment.refunded', [
+            'amount' => $amount, 'timestamp' => $time, 'collections' => [['channel' => 'MOBILE', 'amount' => $amount, 'provider' => 'Vodacom']],
+        ]);
+    }
+
+    /** `amount` is what went back, and that can be a part. The order is still paid. */
+    public function test_a_part_refund_leaves_the_payment_completed(): void
+    {
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        Event::fake([PaymentFailed::class, WebhookReceived::class]);
+        $this->deliver(self::refund(2000))->assertOk();
+
+        Event::assertNotDispatched(PaymentFailed::class);
+        Event::assertDispatched(WebhookReceived::class, fn ($e) => $e->type === 'payment.refunded' && $e->payload['amount'] === 2000);
+        $payment = MalipopayPayment::sole();
+        $this->assertSame('SUCCESSFUL', $payment->status);
+        $this->assertSame(45000, $payment->response['amount']);
+        $this->assertSame(2000, $payment->response['refund']['amount']);
+    }
+
+    public function test_a_refund_of_everything_that_was_paid_is_told(): void
+    {
+        // More was paid than asked. Sending back the surplus is a part, sending back everything is not.
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'PENDING', 'request' => ['amount' => 45000],
+        ]);
+        $this->deliver(self::message('payment.confirmed', ['amount' => 50000]))->assertOk();
+        Event::fake([PaymentFailed::class]);
+
+        $this->deliver(self::refund(45000))->assertOk();
+        Event::assertNotDispatched(PaymentFailed::class);
+        $this->assertTrue(MalipopayPayment::sole()->isCompleted());
+
+        $this->deliver(self::refund(50000, '20270101094000'))->assertOk();
+        Event::assertDispatchedTimes(PaymentFailed::class, 1);
+        $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
+        $this->assertSame(50000, MalipopayPayment::sole()->response['refund']['amount']);
+
+        // The first one again, late: everything is still back.
+        $this->deliver(self::refund(45000, '20270101093100'))->assertOk();
+        $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
+    }
+
+    public function test_part_of_the_money_that_all_goes_back_is_a_whole_refund(): void
+    {
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'PENDING', 'request' => ['amount' => 45000],
+        ]);
+        $this->deliver(self::message('payment.confirmed', ['amount' => 20000, 'status' => 'PARTIAL']))->assertOk();
+        Event::fake([PaymentFailed::class]);
+        $this->deliver(self::refund(20000))->assertOk();
+        Event::assertDispatchedTimes(PaymentFailed::class, 1);
+        $this->assertSame('REFUNDED', MalipopayPayment::sole()->status);
+    }
+
+    /** The first try got a 500. The part refund must not make the shop miss that the order is paid. */
+    public function test_a_late_confirmation_after_a_part_refund_still_completes_the_payment(): void
+    {
+        $down = true;
+        $completed = 0;
+        Event::listen(PaymentCompleted::class, function () use (&$down, &$completed) {
+            if ($down) {
+                throw new \RuntimeException('the shop database is down');
+            }
+            $completed++;
+        });
+        $this->deliver(self::message('payment.confirmed'))->assertStatus(500);
+        $this->deliver(self::refund(2000))->assertOk();
+        $down = false;
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+
+        $this->assertSame(1, $completed);
+        $this->assertTrue(MalipopayPayment::sole()->isCompleted());
+        $this->assertSame(2000, MalipopayPayment::sole()->response['refund']['amount']);
+    }
+
+    /** The confirmation never got here, so the asked amount has to tell a part from the whole. */
+    public function test_a_part_refund_that_comes_before_the_confirmation_fails_nothing(): void
+    {
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'PENDING', 'request' => ['amount' => 45000],
+        ]);
+        Event::fake([PaymentCompleted::class, PaymentFailed::class]);
+        $this->deliver(self::refund(2000))->assertOk();
+        Event::assertNotDispatched(PaymentFailed::class);
+        Event::assertNotDispatched(PaymentCompleted::class);
+
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        Event::assertDispatchedTimes(PaymentCompleted::class, 1);
+        $this->assertTrue(MalipopayPayment::sole()->isCompleted());
+    }
+
     public function test_a_late_payout_message_does_not_undo_a_newer_one(): void
     {
         $this->deliver(self::message('payout.confirmed'))->assertOk();

@@ -49,7 +49,7 @@ class MalipopayManager
         try {
             $response = $this->client->payments->disburse($params);
         } catch (AuthenticationException|PermissionException $e) {
-            throw new ($e::class)('Malipopay refused this payout, and no money was sent. Payouts need a dashboard sign-in and are not open to API keys yet. Make it at https://pay.malipopay.co.tz. The answer was: '.$e->getMessage());
+            throw new ($e::class)('Malipopay refused this payout, and no money was sent. Payouts need a dashboard sign-in and are not open to API keys yet. Make it at https://app.malipopay.co.tz. The answer was: '.$e->getMessage());
         }
 
         return $this->persistPayment($response, 'DISBURSEMENT', $params);
@@ -80,9 +80,10 @@ class MalipopayManager
 
         if ($payment) {
             $payment->update([
-                'status' => $data['status'] ?? $payment->status,
-                // With the time of the last webhook message, which tells an old one from a new one.
-                'response' => $data + array_intersect_key($payment->response ?? [], ['timestamp' => 1]),
+                // Malipopay's status stays "paid" after a refund.
+                'status' => $payment->isReturned() ? $payment->status : $data['status'] ?? $payment->status,
+                // With the refund, and the time of the last webhook message, which tells an old one from a new one.
+                'response' => $data + array_intersect_key($payment->response ?? [], ['timestamp' => 1, 'refund' => 1]),
             ]);
             return $payment;
         }

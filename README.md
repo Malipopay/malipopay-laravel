@@ -62,7 +62,7 @@ try {
 
 ### Payouts
 
-`Malipopay::disburse()` needs a dashboard sign-in and is not open to API keys yet. It throws an exception that says so, and no money is sent. Make payouts in the [dashboard](https://pay.malipopay.co.tz) for now. Their webhooks do arrive, so `DisbursementCompleted` works.
+`Malipopay::disburse()` needs a dashboard sign-in and is not open to API keys yet. It throws an exception that says so, and no money is sent. Make payouts in the [dashboard](https://app.malipopay.co.tz) for now. Their webhooks do arrive, so `DisbursementCompleted` works.
 
 The PHP SDK has more calls like this. They are listed in [its README](https://github.com/Malipopay/malipopay-php#calls-that-need-a-dashboard-sign-in).
 
@@ -138,7 +138,7 @@ class FulfillOrder
 | Event | Fired when | Malipopay's message |
 |-------|-----------|------|
 | `PaymentCompleted` | The whole amount you asked for arrived | `payment.confirmed`, status `SUCCESSFUL` or `PAID` |
-| `PaymentFailed` | A collection failed or was refunded, or a payout failed. `$event->payment->type` says which | `payment.failed`, `payment.refunded`, `payout.failed` |
+| `PaymentFailed` | A collection failed, everything that was paid went back, or a payout failed. `$event->payment->type` says which | `payment.failed`, `payment.refunded`, `payout.failed` |
 | `DisbursementCompleted` | A payout arrived | `payout.confirmed` |
 | `WebhookReceived` | Every verified message, also one this version does not know | all |
 
@@ -152,6 +152,15 @@ public function handle(WebhookReceived $event): void
     }
 }
 ```
+
+### Part of the money goes back
+
+`payment.refunded` also comes when only a part was refunded, and its `amount` is what went back. The package compares that with what was paid:
+
+- **A part:** the payment stays completed, and `PaymentFailed` does not fire. Listen to `WebhookReceived` if your order has to know.
+- **Everything:** the status becomes `REFUNDED`, and `PaymentFailed` fires.
+
+The last refund is in `$payment->response['refund']`, and `$payment->isReturned()` is true when everything went back. When the package knows neither what was paid nor what was asked, it treats the refund as the whole payment.
 
 The message itself is described in the [PHP SDK's webhook guide](https://github.com/Malipopay/malipopay-php/blob/main/docs/webhooks.md).
 
@@ -205,6 +214,7 @@ A click sends the customer a payment prompt and opens the payment link. You writ
 - **The amount is fixed on your server, when the page is made.** Take it from your own order, as in `'amount' => $order->total`, never from `request()`. The page carries it encrypted with your `APP_KEY`, and a changed one is refused.
 - The amount has to be a whole number of shillings, such as `10000`, `10000.0` or `'10000'`. Anything else, such as `'10,000'` or `'1500.75'`, throws an error when the page is made. So does a `currency` other than TZS: a payment link is always in TZS.
 - One button makes one payment. Clicking again opens the same payment. Loading the page again makes a new button, so do not show it for an order that is already paid.
+- **Do not serve the page from a shared page cache.** Every visitor would get the same button, and so the same payment.
 - The page works for 24 hours. After that it has to be loaded again.
 - The click is not the payment. Fulfil the order on `PaymentCompleted`.
 - It needs a cache that all your servers share (`CACHE_STORE`), and the package's routes (`MALIPOPAY_REGISTER_ROUTES`).

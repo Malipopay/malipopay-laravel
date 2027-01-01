@@ -136,9 +136,23 @@ class WebhookController extends Controller
                 'phone_number' => $payload['customer']['phoneNumber'] ?? null,
             ]);
         }
+
+        $response = $payment->response ?? [];
+        if ($type === 'payment.refunded') {
+            $response['refund'] = $payload;
+            if ($this->isPartRefund($payment, $payload)) {
+                // Nothing else changes: the payment is still paid, and its amount is still what was paid.
+                $payment->fill(['response' => $response])->save();
+
+                return;
+            }
+        } elseif ($type === 'payment.confirmed') {
+            $response['paidAmount'] = $payload['amount'] ?? null;
+        }
+
         $payment->fill([
             'status' => $payload['status'] ?? $payment->status ?? MalipopayPayment::STATUS_PENDING,
-            'response' => array_merge($payment->response ?? [], $payload),
+            'response' => array_merge($response, $payload),
         ])->save();
 
         match (true) {
@@ -158,13 +172,16 @@ class WebhookController extends Controller
     {
         $made = $this->madeAt($payload);
         $known = $this->madeAt($payment->response ?? []);
+        if ($type === 'payment.refunded') {
+            $known = max($known, $this->madeAt($payment->response['refund'] ?? []));
+        }
         if ($made && $known && $made < $known) {
             return true;
         }
 
         // In the same second, or when a time is missing, the refund came last.
         $isNewer = $made && $known && $made > $known;
-        if (! $isNewer && $type === 'payment.confirmed' && in_array($payment->status, MalipopayPayment::RETURNED_STATUSES, true)) {
+        if (! $isNewer && $type === 'payment.confirmed' && $payment->isReturned()) {
             return true;
         }
 
@@ -172,6 +189,17 @@ class WebhookController extends Controller
         return $payment->isCompleted()
             && in_array($type, ['payment.failed', 'payment.confirmed', 'payout.approved'], true)
             && ! in_array($payload['status'] ?? null, MalipopayPayment::COMPLETED_STATUSES, true);
+    }
+
+    /**
+     * The `amount` of a refund is what went back. It is a part when more than
+     * that was paid, or was asked as long as it is not known what was paid.
+     */
+    private function isPartRefund(MalipopayPayment $payment, array $payload): bool
+    {
+        $paid = ($payment->response['paidAmount'] ?? null) ?: ($payment->request['amount'] ?? null) ?: $payment->amount;
+
+        return isset($payload['amount']) && $payload['amount'] < $paid;
     }
 
     /** When Malipopay made the message, as yyyymmddHHMMss. Null when it does not say. */

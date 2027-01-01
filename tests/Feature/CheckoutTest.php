@@ -67,9 +67,9 @@ class CheckoutTest extends TestCase
         $app['config']->set('malipopay.retries', 2);
     }
 
-    private function malipopayAnswers(int $status): void
+    private function malipopayAnswers(int $status, string $payment = 'PENDING'): void
     {
-        file_put_contents(self::$dir.'/answer', (string) $status);
+        file_put_contents(self::$dir.'/answer', "$status $payment");
     }
 
     /** What reached Malipopay. */
@@ -279,6 +279,21 @@ class CheckoutTest extends TestCase
             'reference' => 'ML00001', 'type' => 'LINK', 'amount' => 45000, 'status' => 'SUCCESSFUL', 'response' => ['timestamp' => '20270101091530'],
         ]);
         $this->assertSame('20270101091530', Malipopay::verify('ML00001')->fresh()->response['timestamp']);
+    }
+
+    /** Malipopay's own status stays "paid" after a refund, so asking must not bring the payment back. */
+    public function test_verify_remembers_a_refund(): void
+    {
+        $refund = ['amount' => 2000, 'timestamp' => '20270101093000'];
+        MalipopayPayment::create([
+            'reference' => 'ML00001', 'type' => 'LINK', 'amount' => 45000, 'status' => 'SUCCESSFUL', 'response' => ['refund' => $refund],
+        ]);
+        $this->assertSame($refund, Malipopay::verify('ML00001')->fresh()->response['refund']);
+
+        $this->malipopayAnswers(200, 'PAID');
+        $this->assertTrue(Malipopay::verify('ML00001')->fresh()->isCompleted());
+        MalipopayPayment::sole()->update(['status' => 'REFUNDED']);
+        $this->assertSame('REFUNDED', Malipopay::verify('ML00001')->fresh()->status);
     }
 
     /** An API key cannot send money out yet. The answer says so, instead of "Unauthorized". */

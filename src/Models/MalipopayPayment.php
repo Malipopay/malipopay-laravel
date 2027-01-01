@@ -69,6 +69,12 @@ class MalipopayPayment extends Model
         return in_array($this->status, self::FAILED_STATUSES, true);
     }
 
+    /** Everything that was paid went back. After a part refund the payment stays completed. */
+    public function isReturned(): bool
+    {
+        return in_array($this->status, self::RETURNED_STATUSES, true);
+    }
+
     public function scopePending($query)
     {
         return $query->whereNotIn('status', [...self::COMPLETED_STATUSES, ...self::FAILED_STATUSES]);
