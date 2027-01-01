@@ -21,6 +21,7 @@ class TestCase extends OrchestraTestCase
 
     protected function defineEnvironment($app): void
     {
+        $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
         $app['config']->set('malipopay.api_key', 'test-key');
         $app['config']->set('malipopay.environment', 'uat');
         $app['config']->set('malipopay.webhook.secret', 'whsec_test_secret');

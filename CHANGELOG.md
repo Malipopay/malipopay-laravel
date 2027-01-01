@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.1.0 (not released yet)
+
+Needs `malipopay/malipopay-php` 1.2 or newer.
+
+### Do this when you upgrade
+
+- **The checkout button no longer uses your `/api/payments` route.** It posts to the package's own route, `POST /malipopay/checkout`, and the amount is the one your server put in `@malipopayCheckout`. Remove your old route. If something else still uses it, take the amount there from your own order, not from the request.
+- **If you published `config/malipopay.php`, change `env('MALIPOPAY_TIMEOUT', 30)` to `env('MALIPOPAY_TIMEOUT')`.** 30 seconds is too short for a payment.
+
+### Fixed
+
+- **The amount of the checkout button is fixed on your server.** The page carries the order encrypted, and a changed one is refused.
+- **One click sends one request.** With two buttons on a page, one click sent two, and the customer could get two payment prompts. One button now makes one payment, however often it is clicked.
+- **`PaymentCompleted`, `PaymentFailed` and `DisbursementCompleted` fire.** 1.0.0 looked for a message that Malipopay never sends, with the details in `data` and names such as `payment.completed`, so none of them ever fired.
+- **A paid payment counts as completed.** `isCompleted()` and `completed()` looked for `COMPLETED`. Malipopay says `SUCCESSFUL` or `PAID`, and both count now. `status` holds what Malipopay sends.
+- A message that arrives twice is handled once.
+- When one of your listeners throws an error, the answer is now `500`, so Malipopay sends the message again. 1.0.0 answered `200`, and the message was lost.
+
+### Changed
+
+- **A payment is sent once.** This comes with the PHP SDK 1.2. `retries` now applies to reads only.
+- The timeout is empty by default: a read then waits 30 seconds and a payment 65.
+- `isPending()` and `pending()` now mean: not paid and not closed. `PROCESSING`, `PARTIAL` and the like count as pending.
+
+### Guides
+
+- `Malipopay::customers->list()` is not valid PHP. Use `Malipopay::client()->customers`.
+
 ## 1.0.0 (2026-04-21)
 
 Initial release of the Malipopay Laravel package.

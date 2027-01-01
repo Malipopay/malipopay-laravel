@@ -5,6 +5,7 @@ namespace Malipopay\Laravel\Tests\Unit;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Malipopay\Laravel\Models\MalipopayPayment;
 use Malipopay\Laravel\Tests\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class ModelTest extends TestCase
 {
@@ -41,15 +42,27 @@ class ModelTest extends TestCase
         $this->assertSame(1, MalipopayPayment::completed()->count());
     }
 
-    public function test_isFailed_returns_true_for_failed_reversed_cancelled(): void
+    public static function statuses(): array
     {
-        foreach (['FAILED', 'REVERSED', 'CANCELLED'] as $status) {
-            $p = new MalipopayPayment(['status' => $status]);
-            $this->assertTrue($p->isFailed(), "Expected isFailed to be true for status $status");
-        }
+        return [
+            'completed' => [['SUCCESSFUL', 'PAID', 'COMPLETED'], 'isCompleted', 'completed'],
+            'failed' => [['FAILED', 'REJECTED', 'CUSTOMER_REJECTED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'REVERSED'], 'isFailed', null],
+            'pending' => [['PENDING', 'PROCESSING', 'PROCESSED', 'APPROVED', 'AWAITING_APPROVAL', 'PARTIAL', 'SOMETHING_NEW'], 'isPending', 'pending'],
+        ];
+    }
 
-        $p = new MalipopayPayment(['status' => 'COMPLETED']);
-        $this->assertFalse($p->isFailed());
+    #[DataProvider('statuses')]
+    public function test_every_status_of_malipopay_is_understood(array $statuses, string $check, ?string $scope): void
+    {
+        foreach ($statuses as $i => $status) {
+            $p = MalipopayPayment::create(['reference' => "PAY-$i", 'type' => 'COLLECTION', 'amount' => 100, 'status' => $status]);
+            foreach (['isCompleted', 'isFailed', 'isPending'] as $question) {
+                $this->assertSame($question === $check, $p->$question(), "$question for $status");
+            }
+        }
+        foreach (['completed', 'pending'] as $name) {
+            $this->assertSame($name === $scope ? count($statuses) : 0, MalipopayPayment::$name()->count(), $name);
+        }
     }
 
     public function test_request_and_response_are_cast_to_array(): void

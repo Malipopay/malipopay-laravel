@@ -4,115 +4,165 @@ namespace Malipopay\Laravel\Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Testing\TestResponse;
+use Malipopay\Laravel\Events\DisbursementCompleted;
 use Malipopay\Laravel\Events\PaymentCompleted;
 use Malipopay\Laravel\Events\PaymentFailed;
 use Malipopay\Laravel\Events\WebhookReceived;
 use Malipopay\Laravel\Models\MalipopayPayment;
 use Malipopay\Laravel\Models\MalipopayWebhookEvent;
 use Malipopay\Laravel\Tests\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
+/**
+ * The messages are the ones Malipopay really sends, field by field, with
+ * made-up values (tests/fixtures/webhooks.jsonl).
+ */
 class WebhookTest extends TestCase
 {
     use RefreshDatabase;
 
-    protected function sign(string $payload, string $secret = 'whsec_test_secret'): string
+    private const SECRET = 'whsec_test_secret';
+
+    private static function message(string $event, array $changes = []): string
     {
-        return 'sha256='.hash_hmac('sha256', $payload, $secret);
+        foreach (file(dirname(__DIR__).'/fixtures/webhooks.jsonl', FILE_IGNORE_NEW_LINES) as $line) {
+            if (str_contains($line, "\"event\":\"$event\"")) {
+                return $changes ? json_encode($changes + json_decode($line, true)) : $line;
+            }
+        }
+        throw new \LogicException("no message for $event");
     }
 
-    public function test_rejects_invalid_signature(): void
+    private function deliver(string $body, ?string $signature = null): TestResponse
     {
-        $payload = json_encode(['type' => 'payment.completed', 'data' => ['reference' => 'PAY-1']]);
-
-        $response = $this->call(
-            'POST',
-            '/webhooks/malipopay',
-            [],
-            [],
-            [],
-            ['HTTP_X-Malipopay-Signature' => 'invalid'],
-            $payload
-        );
-
-        $response->assertStatus(400);
+        return $this->call('POST', '/webhooks/malipopay', [], [], [], [
+            'HTTP_X-Malipopay-Signature' => $signature ?? 'sha256='.hash_hmac('sha256', $body, self::SECRET),
+            'CONTENT_TYPE' => 'application/json',
+        ], $body);
     }
 
-    public function test_accepts_valid_signature_and_dispatches_event(): void
+    public static function messages(): array
+    {
+        return [
+            'payment confirmed' => ['payment.confirmed', PaymentCompleted::class, 'ML00001', 'SUCCESSFUL', 'COLLECTION'],
+            'payment failed' => ['payment.failed', PaymentFailed::class, 'ML00002', 'FAILED', 'COLLECTION'],
+            'payment refunded' => ['payment.refunded', PaymentFailed::class, 'ML00001', 'REFUNDED', 'COLLECTION'],
+            'payout approved' => ['payout.approved', null, 'ML00003', 'APPROVED', 'DISBURSEMENT'],
+            'payout confirmed' => ['payout.confirmed', DisbursementCompleted::class, 'ML00003', 'SUCCESSFUL', 'DISBURSEMENT'],
+            'payout failed' => ['payout.failed', PaymentFailed::class, 'ML00004', 'FAILED', 'DISBURSEMENT'],
+        ];
+    }
+
+    #[DataProvider('messages')]
+    public function test_each_message_updates_the_payment_and_fires_its_event(
+        string $name, ?string $expected, string $reference, string $status, string $type
+    ): void {
+        $fired = [PaymentCompleted::class, PaymentFailed::class, DisbursementCompleted::class];
+        Event::fake([...$fired, WebhookReceived::class]);
+
+        $this->deliver(self::message($name))->assertOk();
+
+        Event::assertDispatched(WebhookReceived::class, fn ($e) => $e->type === $name && $e->payload['reference'] === $reference);
+        foreach ($fired as $event) {
+            $event === $expected
+                ? Event::assertDispatchedTimes($event, 1)
+                : Event::assertNotDispatched($event);
+        }
+        $this->assertDatabaseHas('malipopay_payments', [
+            'reference' => $reference, 'status' => $status, 'type' => $type, 'phone_number' => '255700000001',
+        ]);
+        $this->assertDatabaseHas('malipopay_webhook_events', [
+            'event_type' => $name, 'reference' => $reference, 'verified' => true, 'processed' => true,
+        ]);
+    }
+
+    public function test_a_paid_payment_counts_as_completed(): void
+    {
+        MalipopayPayment::create(['reference' => 'ML00001', 'type' => 'COLLECTION', 'amount' => 45000, 'status' => 'PENDING']);
+        $paid = null;
+        Event::listen(PaymentCompleted::class, function ($event) use (&$paid) { $paid = $event->payment; });
+
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+
+        $this->assertTrue($paid->isCompleted());
+        $this->assertSame(1, MalipopayPayment::completed()->count());
+        $this->assertSame('ORDER-1001', $paid->response['customerReference']);
+    }
+
+    public function test_part_of_the_money_is_not_a_completed_payment(): void
     {
         Event::fake([PaymentCompleted::class, WebhookReceived::class]);
-
-        $payload = json_encode([
-            'type' => 'payment.completed',
-            'data' => ['reference' => 'PAY-abc', 'amount' => 10000, 'currency' => 'TZS'],
-            'timestamp' => '2026-04-21T10:00:00Z',
-        ]);
-
-        $response = $this->call(
-            'POST',
-            '/webhooks/malipopay',
-            [],
-            [],
-            [],
-            [
-                'HTTP_X-Malipopay-Signature' => $this->sign($payload),
-                'CONTENT_TYPE' => 'application/json',
-            ],
-            $payload
-        );
-
-        $response->assertStatus(200);
+        $this->deliver(self::message('payment.confirmed', ['status' => 'PARTIAL', 'amount' => 1000]))->assertOk();
+        Event::assertNotDispatched(PaymentCompleted::class);
         Event::assertDispatched(WebhookReceived::class);
-        Event::assertDispatched(PaymentCompleted::class);
+        $this->assertTrue(MalipopayPayment::sole()->isPending());
 
-        $this->assertDatabaseHas('malipopay_payments', [
-            'reference' => 'PAY-abc',
-            'status' => 'COMPLETED',
-        ]);
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        Event::assertDispatchedTimes(PaymentCompleted::class, 1);
     }
 
-    public function test_stores_webhook_event(): void
+    public function test_the_same_message_twice_fires_once(): void
     {
-        $payload = json_encode([
-            'type' => 'payment.completed',
-            'data' => ['reference' => 'PAY-xyz'],
-        ]);
-
-        $this->call(
-            'POST',
-            '/webhooks/malipopay',
-            [],
-            [],
-            [],
-            ['HTTP_X-Malipopay-Signature' => $this->sign($payload)],
-            $payload
-        );
-
-        $this->assertDatabaseHas('malipopay_webhook_events', [
-            'event_type' => 'payment.completed',
-            'reference' => 'PAY-xyz',
-            'verified' => true,
-        ]);
+        Event::fake([PaymentCompleted::class]);
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        $this->deliver(self::message('payment.confirmed', ['timestamp' => '20270101091630']))->assertOk();
+        Event::assertDispatchedTimes(PaymentCompleted::class, 1);
     }
 
-    public function test_payment_failed_event_for_failed_status(): void
+    public function test_a_listener_that_fails_gets_the_message_again(): void
     {
+        $calls = 0;
+        Event::listen(PaymentCompleted::class, function () use (&$calls) {
+            if (++$calls === 1) {
+                throw new \RuntimeException('the shop database is down');
+            }
+        });
+        $answer = $this->deliver(self::message('payment.confirmed'))->assertStatus(500);
+        $this->assertStringNotContainsString('shop database', $answer->getContent());
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        $this->assertSame(2, $calls);
+    }
+
+    public function test_an_old_message_does_not_undo_a_paid_payment(): void
+    {
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
         Event::fake([PaymentFailed::class]);
+        $this->deliver(self::message('payment.failed', ['reference' => 'ML00001']))->assertOk();
+        $this->deliver(self::message('payment.confirmed', ['status' => 'PARTIAL', 'amount' => 1000]))->assertOk();
+        Event::assertNotDispatched(PaymentFailed::class);
+        $this->assertTrue(MalipopayPayment::sole()->isCompleted());
+    }
 
-        $payload = json_encode([
-            'type' => 'payment.failed',
-            'data' => ['reference' => 'PAY-fail'],
-        ]);
+    public function test_money_that_goes_back_is_always_told(): void
+    {
+        $this->deliver(self::message('payment.confirmed'))->assertOk();
+        $this->deliver(self::message('payout.confirmed'))->assertOk();
+        Event::fake([PaymentFailed::class]);
+        $this->deliver(self::message('payment.refunded'))->assertOk();
+        $this->deliver(self::message('payout.failed', ['reference' => 'ML00003']))->assertOk();
+        Event::assertDispatchedTimes(PaymentFailed::class, 2);
+        $this->assertSame(0, MalipopayPayment::completed()->count());
+    }
 
-        $this->call(
-            'POST',
-            '/webhooks/malipopay',
-            [],
-            [],
-            [],
-            ['HTTP_X-Malipopay-Signature' => $this->sign($payload)],
-            $payload
-        );
+    public function test_an_event_the_package_does_not_know_reaches_the_merchant(): void
+    {
+        Event::fake([WebhookReceived::class]);
+        $this->deliver(self::message('payment.confirmed', ['event' => 'sms.something_new']))->assertOk();
+        Event::assertDispatched(WebhookReceived::class, fn ($e) => $e->type === 'sms.something_new');
+        $this->assertSame(0, MalipopayPayment::count());
+    }
 
-        Event::assertDispatched(PaymentFailed::class);
+    public function test_a_changed_body_and_a_wrong_secret_are_refused(): void
+    {
+        Event::fake();
+        $body = self::message('payment.confirmed');
+        $good = 'sha256='.hash_hmac('sha256', $body, self::SECRET);
+        $this->deliver(str_replace('45000', '99000', $body), $good)->assertStatus(400);
+        $this->deliver($body, 'sha256='.hash_hmac('sha256', $body, 'another_secret'))->assertStatus(400);
+        $this->deliver($body, '')->assertStatus(400);
+        Event::assertNotDispatched(WebhookReceived::class);
+        $this->assertSame(0, MalipopayPayment::count());
+        $this->assertSame(0, MalipopayWebhookEvent::where('verified', true)->count());
     }
 }

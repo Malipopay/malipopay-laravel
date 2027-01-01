@@ -35,12 +35,29 @@ $payment = Malipopay::collect([
     'description' => 'Order #1234',
     'amount' => 10000,
     'phoneNumber' => '255712345678',
+    'reference' => 'ORDER-1234', // your own, so you can find the payment again
 ]);
 
-// $payment is an Eloquent MalipopayPayment model — already saved in your DB
+// $payment is an Eloquent MalipopayPayment model, saved in your database
 echo $payment->reference;
 echo $payment->status;
 echo $payment->link;
+```
+
+### When a payment gets no clear answer
+
+**A timeout or a `504` on a payment means "not known".** It does not cancel the payment, and the customer may still get the prompt and pay. Read the payment by its reference, and never send it again. The SDK throws a `ConnectionException` or an `ApiException`. Look for your own reference:
+
+```php
+use Malipopay\Exceptions\ApiException;
+use Malipopay\Exceptions\ConnectionException;
+
+try {
+    Malipopay::collect($params);
+} catch (ConnectionException|ApiException $e) {
+    $found = Malipopay::client()->payments->search(['customerReference' => $params['reference']]);
+    // $found['docs'] holds the payment: follow its status. Empty: look again in a few minutes.
+}
 ```
 
 ### Disburse funds
@@ -73,9 +90,11 @@ return redirect($link->link);
 ### Access any resource from the underlying SDK
 
 ```php
-$customers = Malipopay::customers->list();
-$invoice = Malipopay::invoices->create([...]);
-Malipopay::sms->send([...]);
+$malipopay = Malipopay::client();
+
+$customer = $malipopay->customers->get($customerId);
+$invoice = $malipopay->invoices->create([...]);
+$malipopay->sms->send([...]);
 ```
 
 ## Webhooks
@@ -111,14 +130,35 @@ class FulfillOrder
 }
 ```
 
+`PaymentCompleted` also brings your own reference, when you sent one: `$event->webhookPayload['customerReference']`.
+
 ### Available events
 
-| Event | Fired when |
-|-------|-----------|
-| `PaymentCompleted` | Collection successfully completed |
-| `PaymentFailed` | Collection failed, reversed, or cancelled |
-| `DisbursementCompleted` | Disbursement successfully completed |
-| `WebhookReceived` | Catch-all, fired for every verified webhook |
+| Event | Fired when | Malipopay's message |
+|-------|-----------|------|
+| `PaymentCompleted` | The whole amount arrived | `payment.confirmed`, status `SUCCESSFUL` or `PAID` |
+| `PaymentFailed` | A collection failed or was refunded, or a payout failed. `$event->payment->type` says which | `payment.failed`, `payment.refunded`, `payout.failed` |
+| `DisbursementCompleted` | A payout arrived | `payout.confirmed` |
+| `WebhookReceived` | Every verified message, also one this version does not know | all |
+
+When only part of the amount has arrived, the status is `PARTIAL`. `PaymentCompleted` does not fire then. Listen to `WebhookReceived` if you accept payment in parts:
+
+```php
+public function handle(WebhookReceived $event): void
+{
+    if ($event->type === 'payment.confirmed' && $event->payload['status'] === 'PARTIAL') {
+        // $event->payload['amount'] is what was paid
+    }
+}
+```
+
+The message itself is described in the [PHP SDK's webhook guide](https://github.com/Malipopay/malipopay-php/blob/main/docs/webhooks.md).
+
+### The same message again
+
+Malipopay waits 30 seconds for a `2xx` answer. Without one, it sends the same message again, up to 5 times in all: after 1 minute, 5 minutes, 15 minutes and 1 hour. If one of your listeners throws an error, the package answers `500`, so the message comes again and your listeners run again. Put slow work in a queue.
+
+A message that was handled is not handled twice. The package knows this from the stored messages, so keep `MALIPOPAY_STORE_WEBHOOKS` on.
 
 ## Eloquent Model
 
@@ -136,16 +176,28 @@ if ($payment->isCompleted()) {
 }
 ```
 
+`isCompleted()` and `completed()` are true for `SUCCESSFUL` and `PAID`. Use them instead of comparing `status` yourself.
+
 ## Blade Directives
 
 ```blade
 {{-- Insert a checkout button --}}
-@malipopayCheckout(['amount' => 10000, 'phone' => '255712345678', 'description' => 'Order #1234'])
+@malipopayCheckout(['amount' => 10000, 'phone' => '255712345678', 'description' => 'Order #1234', 'reference' => 'ORDER-1234'])
 
 {{-- Format an amount --}}
 <span>@malipopayAmount(10000)</span>        {{-- TZS 10,000 --}}
 <span>@malipopayAmount(10000, 'USD')</span> {{-- USD 10,000 --}}
 ```
+
+### The checkout button
+
+A click sends the customer a payment prompt and opens the payment link. You write no route for it: the package has its own, `POST /malipopay/checkout`.
+
+- **The amount is fixed on your server, when the page is made.** Take it from your own order, as in `'amount' => $order->total`, never from `request()`. The page carries it encrypted with your `APP_KEY`, and a changed one is refused.
+- One button makes one payment. Clicking again opens the same payment. Loading the page again makes a new button, so do not show it for an order that is already paid.
+- The page works for 24 hours. After that it has to be loaded again.
+- The click is not the payment. Fulfil the order on `PaymentCompleted`.
+- It needs a cache that all your servers share (`CACHE_STORE`), and the package's routes (`MALIPOPAY_REGISTER_ROUTES`).
 
 ## Artisan Commands
 
@@ -162,7 +214,7 @@ php artisan malipopay:test 255712345678 --amount=100 --description="Test"
 After publishing the config file (`config/malipopay.php`), you can customize:
 
 - API key and environment
-- Timeout and retry behavior
+- Timeout, and how often a read is repeated. Leave the timeout empty: a read waits 30 seconds and a payment 65. A payment is always sent once
 - Webhook path, signature header, and event storage
 - Which Eloquent model to use (extend `MalipopayPayment`)
 - Whether to auto-register webhook routes

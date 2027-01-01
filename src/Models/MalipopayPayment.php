@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $currency
  * @property string|null $phone_number
  * @property string|null $description
- * @property string $status       PENDING | COMPLETED | FAILED | REVERSED | CANCELLED
+ * @property string $status       As Malipopay sends it: PENDING, SUCCESSFUL, PAID, PARTIAL, FAILED, ...
  * @property string|null $link
  * @property array|null $request
  * @property array|null $response
@@ -41,28 +41,37 @@ class MalipopayPayment extends Model
     public const STATUS_REVERSED = 'REVERSED';
     public const STATUS_CANCELLED = 'CANCELLED';
 
+    /** The money arrived. COMPLETED is what version 1.0 wrote. */
+    public const COMPLETED_STATUSES = ['SUCCESSFUL', 'PAID', self::STATUS_COMPLETED];
+
+    /** Closed without payment, or the money went back. */
+    public const FAILED_STATUSES = [
+        self::STATUS_FAILED, 'REJECTED', 'CUSTOMER_REJECTED', self::STATUS_CANCELLED, 'EXPIRED', 'REFUNDED', self::STATUS_REVERSED,
+    ];
+
+    /** Still open, and so is every status this version does not know. */
     public function isPending(): bool
     {
-        return $this->status === self::STATUS_PENDING;
+        return ! $this->isCompleted() && ! $this->isFailed();
     }
 
     public function isCompleted(): bool
     {
-        return $this->status === self::STATUS_COMPLETED;
+        return in_array($this->status, self::COMPLETED_STATUSES, true);
     }
 
     public function isFailed(): bool
     {
-        return in_array($this->status, [self::STATUS_FAILED, self::STATUS_REVERSED, self::STATUS_CANCELLED], true);
+        return in_array($this->status, self::FAILED_STATUSES, true);
     }
 
     public function scopePending($query)
     {
-        return $query->where('status', self::STATUS_PENDING);
+        return $query->whereNotIn('status', [...self::COMPLETED_STATUSES, ...self::FAILED_STATUSES]);
     }
 
     public function scopeCompleted($query)
     {
-        return $query->where('status', self::STATUS_COMPLETED);
+        return $query->whereIn('status', self::COMPLETED_STATUSES);
     }
 }

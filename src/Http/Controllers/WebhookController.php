@@ -40,8 +40,8 @@ class WebhookController extends Controller
             $event = $this->client->webhooks->constructEvent($rawBody, $signature ?? '', $secret);
             $verified = true;
             $payload = is_array($event) ? $event : (array) $event;
-            $eventType = $payload['type'] ?? 'unknown';
-            $reference = $payload['data']['reference'] ?? null;
+            $eventType = $payload['event'] ?? 'unknown';
+            $reference = $payload['reference'] ?? null;
         } catch (\Throwable $e) {
             $error = $e->getMessage();
             Log::warning('Malipopay webhook verification failed', ['error' => $error]);
@@ -65,64 +65,75 @@ class WebhookController extends Controller
             return response()->json(['error' => 'Invalid signature'], 400);
         }
 
+        if ($stored && $this->handledBefore($stored)) {
+            return response()->json(['received' => true], 200);
+        }
+
         try {
             $this->dispatchEvent($eventType, $payload, $reference);
             $stored?->update(['processed' => true]);
         } catch (\Throwable $e) {
             Log::error('Malipopay webhook handler error', ['error' => $e->getMessage(), 'event' => $eventType]);
             $stored?->update(['error' => $e->getMessage()]);
-            return response()->json(['received' => true, 'error' => $e->getMessage()], 200);
+
+            // Not a 2xx, so Malipopay sends the message again later.
+            return response()->json(['error' => 'Not handled, please send it again'], 500);
         }
 
         return response()->json(['received' => true], 200);
+    }
+
+    /**
+     * Malipopay can send the same message more than once. The time and the
+     * signature over it may differ; everything else is the same.
+     */
+    protected function handledBefore(MalipopayWebhookEvent $message): bool
+    {
+        $content = fn (array $payload) => array_diff_key($payload, ['timestamp' => 1, 'payloadSignature' => 1]);
+
+        return MalipopayWebhookEvent::where('reference', $message->reference)
+            ->where('event_type', $message->event_type)
+            ->where('processed', true)
+            ->get()
+            ->contains(fn ($earlier) => $content($earlier->payload) == $content($message->payload));
     }
 
     protected function dispatchEvent(string $type, array $payload, ?string $reference): void
     {
         event(new WebhookReceived($type, $payload));
 
-        if (! $reference) {
+        $isPayout = str_starts_with($type, 'payout.');
+        if (! $reference || ! ($isPayout || str_starts_with($type, 'payment.'))) {
             return;
         }
 
         $paymentModel = config('malipopay.models.payment', MalipopayPayment::class);
-        $payment = $paymentModel::where('reference', $reference)->first();
+        $payment = $paymentModel::firstOrNew(['reference' => $reference]);
 
-        if (! $payment) {
-            // Create a record so listeners can react
-            $data = $payload['data'] ?? [];
-            $payment = $paymentModel::create([
-                'reference' => $reference,
-                'type' => str_starts_with($type, 'disbursement.') ? 'DISBURSEMENT' : 'COLLECTION',
-                'amount' => $data['amount'] ?? 0,
-                'currency' => $data['currency'] ?? 'TZS',
-                'status' => $this->statusFromEvent($type),
-                'response' => $data,
-            ]);
-        } else {
-            $payment->update([
-                'status' => $this->statusFromEvent($type),
-                'response' => array_merge($payment->response ?? [], $payload['data'] ?? []),
-            ]);
+        // An old failure or part payment can arrive late, after the customer has paid it all.
+        if ($payment->isCompleted() && in_array($type, ['payment.failed', 'payment.confirmed'], true)
+            && ! in_array($payload['status'] ?? null, MalipopayPayment::COMPLETED_STATUSES, true)) {
+            return;
         }
 
-        match (true) {
-            str_contains($type, 'disbursement.completed') => event(new DisbursementCompleted($payment, $payload)),
-            str_contains($type, '.completed') => event(new PaymentCompleted($payment, $payload)),
-            str_contains($type, '.failed'), str_contains($type, '.reversed'), str_contains($type, '.cancelled')
-                => event(new PaymentFailed($payment, $payload)),
-            default => null,
-        };
-    }
+        if (! $payment->exists) {
+            $payment->fill([
+                'type' => $isPayout ? MalipopayPayment::TYPE_DISBURSEMENT : MalipopayPayment::TYPE_COLLECTION,
+                'amount' => $payload['amount'] ?? 0,
+                'phone_number' => $payload['customer']['phoneNumber'] ?? null,
+            ]);
+        }
+        $payment->fill([
+            'status' => $payload['status'] ?? $payment->status ?? MalipopayPayment::STATUS_PENDING,
+            'response' => array_merge($payment->response ?? [], $payload),
+        ])->save();
 
-    protected function statusFromEvent(string $type): string
-    {
-        return match (true) {
-            str_contains($type, '.completed'), str_contains($type, '.paid') => 'COMPLETED',
-            str_contains($type, '.failed') => 'FAILED',
-            str_contains($type, '.reversed') => 'REVERSED',
-            str_contains($type, '.cancelled') => 'CANCELLED',
-            default => 'PENDING',
+        match (true) {
+            $type === 'payout.confirmed' => event(new DisbursementCompleted($payment, $payload)),
+            // Not when the status is PARTIAL: part of the money is not a paid order.
+            $type === 'payment.confirmed' && $payment->isCompleted() => event(new PaymentCompleted($payment, $payload)),
+            in_array($type, ['payment.failed', 'payment.refunded', 'payout.failed'], true) => event(new PaymentFailed($payment, $payload)),
+            default => null,
         };
     }
 }

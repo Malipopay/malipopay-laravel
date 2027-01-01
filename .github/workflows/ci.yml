@@ -30,6 +30,11 @@ jobs:
           extensions: curl, json, mbstring
           coverage: none
 
+      # Until malipopay-php 1.2.0 is on Packagist. Remove these three lines before the release.
+      - run: |
+          composer config repositories.sdk vcs https://github.com/Malipopay/malipopay-php
+          composer require "malipopay/malipopay-php:dev-hotfix/safe-retries as 1.2.0" --no-update
+
       - run: composer require "laravel/framework:${{ matrix.laravel }}" --no-update
       - run: composer update --prefer-dist --no-interaction
 
