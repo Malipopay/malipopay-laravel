@@ -21,6 +21,7 @@ Needs `malipopay/malipopay-php` 1.2 or newer.
 
 ### Changed
 
+- Laravel 13 is supported, on PHP 8.3 and newer.
 - `disburse()` says what is wrong. An API key cannot send money out yet, so Malipopay refuses the call. The exception now tells you that, instead of only "401" or "403".
 - **A payment is sent once.** This comes with the PHP SDK 1.2. `retries` now applies to reads only.
 - The timeout is empty by default: a read then waits 30 seconds and a payment 65.

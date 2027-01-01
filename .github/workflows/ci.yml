@@ -13,12 +13,16 @@ jobs:
       fail-fast: false
       matrix:
         php: [8.1, 8.2, 8.3]
-        laravel: ["10.*", "11.*", "12.*"]
+        laravel: ["10.*", "11.*", "12.*", "13.*"]
         exclude:
           - php: 8.1
             laravel: "11.*"
           - php: 8.1
             laravel: "12.*"
+          - php: 8.1
+            laravel: "13.*"
+          - php: 8.2
+            laravel: "13.*"
 
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +44,6 @@ jobs:
         env:
           # Composer refuses Laravel 10 and 11, which have known weaknesses and get no more fixes.
           # The package still supports them, so they are still tested.
-          COMPOSER_NO_SECURITY_BLOCKING: ${{ matrix.laravel != '12.*' && '1' || '0' }}
+          COMPOSER_NO_SECURITY_BLOCKING: ${{ (matrix.laravel == '10.*' || matrix.laravel == '11.*') && '1' || '0' }}
 
       - run: vendor/bin/phpunit
